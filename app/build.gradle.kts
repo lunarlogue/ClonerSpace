@@ -11,9 +11,30 @@ android {
     defaultConfig {
         applicationId = "app.clonespace.container"
         minSdk = 26
-        targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        // Targeted at Android 11 (API 30) for reliable BlackBox scoped-storage and hidden-API compatibility
+        targetSdk = 30
+        versionCode = 2
+        versionName = "2.0.0-blackbox"
+
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
+    }
+
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = true
+        }
+    }
+
+    packaging {
+        jniLibs {
+            // Required on AGP 8.x so BlackBox can locate extracted .so binaries on Android 11
+            useLegacyPackaging = true
+        }
     }
 
     buildFeatures {
@@ -30,6 +51,16 @@ android {
 }
 
 dependencies {
+    // 1. Primary BlackBox virtualization engine (drop Bcore-release.aar into app/libs/)
+    implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar", "*.jar"))))
+
+    // Optional JitPack fallback if your chosen BlackBox fork publishes a working single-module artifact:
+    // implementation("com.github.FBlackBox:BlackBox:2.1.0")
+
+    // Hidden API bypass helper commonly needed by modern BlackBox forks on Android 10–15
+    implementation("org.lsposed.hiddenapibypass:hiddenapibypass:4.3")
+
+    // Jetpack Compose Material 3 UI
     implementation(platform("androidx.compose:compose-bom:2025.02.00"))
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-core")

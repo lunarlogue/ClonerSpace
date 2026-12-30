@@ -4,9 +4,9 @@ data class CloneRecord(
     val id: String,
     val label: String,
     val sourcePackage: String,
-    val slotIndex: Int,
-    val dataPath: String,
-    val createdAtMs: Long,
+    val userId: Int,
+    val installedInEngine: Boolean = false,
+    val createdAtMs: Long = System.currentTimeMillis(),
     val lastLaunchedMs: Long = 0L,
     val isAntiCheatSensitive: Boolean = false
 )
@@ -14,7 +14,13 @@ data class CloneRecord(
 data class CloneSeed(
     val label: String,
     val sourcePackage: String,
-    val slotIndex: Int
+    val userId: Int
+)
+
+data class CloneOpResult(
+    val success: Boolean,
+    val message: String,
+    val record: CloneRecord? = null
 )
 
 object AntiCheatRegistry {

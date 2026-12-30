@@ -31,12 +31,16 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.clonespace.container.container.AntiCheatRegistry
+import app.clonespace.container.container.BlackBoxEngine
 import app.clonespace.container.container.CloneRecord
-import app.clonespace.container.container.VirtualContainerEngine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class HostAppInfo(
     val label: String,
@@ -48,7 +52,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val engine = VirtualContainerEngine(this)
+        val engine = BlackBoxEngine(this)
 
         setContent {
             val darkTheme = isSystemInDarkTheme()
@@ -66,10 +70,6 @@ class MainActivity : ComponentActivity() {
                     CloneSpaceScreen(
                         engine = engine,
                         hostApps = remember { loadHostApps() },
-                        onLaunchClone = { record ->
-                            engine.markLaunched(record.id)
-                            startActivity(engine.buildLaunchIntent(record))
-                        },
                         onOpenSettings = {
                             try {
                                 startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
@@ -106,16 +106,18 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun CloneSpaceScreen(
-    engine: VirtualContainerEngine,
+    engine: BlackBoxEngine,
     hostApps: List<HostAppInfo>,
-    onLaunchClone: (CloneRecord) -> Unit,
     onOpenSettings: () -> Unit
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
     var selectedTab by remember { mutableIntStateOf(0) }
     var clones by remember { mutableStateOf(engine.loadClones()) }
     var searchQuery by remember { mutableStateOf("") }
     var pendingManageClone by remember { mutableStateOf<CloneRecord?>(null) }
+    var busyPackage by remember { mutableStateOf<String?>(null) }
 
     Scaffold(
         bottomBar = {
@@ -151,33 +153,45 @@ private fun CloneSpaceScreen(
                 0 -> LauncherGridTab(
                     clones = clones,
                     engine = engine,
+                    busyPackage = busyPackage,
                     onAddClick = { selectedTab = 1 },
                     onLaunch = { record ->
-                        onLaunchClone(record)
-                        clones = engine.loadClones()
+                        busyPackage = record.sourcePackage
+                        scope.launch {
+                            val result = withContext(Dispatchers.IO) { engine.launchClone(record) }
+                            val refreshed = withContext(Dispatchers.IO) { engine.loadClones() }
+                            clones = refreshed
+                            busyPackage = null
+                            Toast.makeText(context, result.message, Toast.LENGTH_SHORT).show()
+                        }
                     },
                     onManage = { pendingManageClone = it }
                 )
                 1 -> AddAppsTab(
                     hostApps = hostApps,
                     searchQuery = searchQuery,
+                    busyPackage = busyPackage,
                     onSearchChange = { searchQuery = it },
                     onClone = { app ->
-                        val created = engine.addClone(
-                            label = "${app.label} Clone",
-                            sourcePackage = app.packageName
-                        )
-                        clones = engine.loadClones()
-                        Toast.makeText(
-                            context,
-                            "Added ${created.label} (slot #${created.slotIndex})",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                        selectedTab = 0
+                        busyPackage = app.packageName
+                        scope.launch {
+                            val result = withContext(Dispatchers.IO) {
+                                engine.installOrCloneApp(
+                                    label = "${app.label} Clone",
+                                    sourcePackage = app.packageName
+                                )
+                            }
+                            val refreshed = withContext(Dispatchers.IO) { engine.loadClones() }
+                            clones = refreshed
+                            busyPackage = null
+                            Toast.makeText(context, result.message, Toast.LENGTH_LONG).show()
+                            if (result.success) selectedTab = 0
+                        }
                     }
                 )
                 2 -> AboutContainerTab(
                     hasWorkProfile = remember { engine.hasWorkProfile() },
+                    virtualAppCount = remember(clones) { engine.getInstalledVirtualApps(0).size },
                     onOpenDevSettings = onOpenSettings
                 )
             }
@@ -193,12 +207,12 @@ private fun CloneSpaceScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(clone.sourcePackage, style = MaterialTheme.typography.bodySmall)
                     Text(
-                        "Sandbox slot #${clone.slotIndex} · ${formatBytes(sizeBytes)}",
+                        "BlackBox user #${clone.userId} · ${if (clone.installedInEngine) "Installed" else "Tap Launch to install"} · ${formatBytes(sizeBytes)}",
                         style = MaterialTheme.typography.bodySmall
                     )
                     if (clone.isAntiCheatSensitive) {
                         Text(
-                            "Warning: Apps with strict anti-cheat like Roblox may block virtual containers. Prefer Android Work Profile.",
+                            "Warning: Apps with strict anti-cheat like Roblox may detect virtual containers and block login or gameplay. Prefer Android Work Profile.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error
                         )
@@ -207,9 +221,15 @@ private fun CloneSpaceScreen(
             },
             confirmButton = {
                 Button(onClick = {
-                    onLaunchClone(clone)
-                    clones = engine.loadClones()
+                    val target = clone
                     pendingManageClone = null
+                    busyPackage = target.sourcePackage
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) { engine.launchClone(target) }
+                        clones = withContext(Dispatchers.IO) { engine.loadClones() }
+                        busyPackage = null
+                        Toast.makeText(context, result.message, Toast.LENGTH_SHORT).show()
+                    }
                 }) {
                     Text("Launch")
                 }
@@ -217,18 +237,26 @@ private fun CloneSpaceScreen(
             dismissButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton(onClick = {
-                        engine.clearCloneData(clone.id)
-                        Toast.makeText(context, "Cleared sandbox data for ${clone.label}", Toast.LENGTH_SHORT).show()
-                        clones = engine.loadClones()
+                        val target = clone
                         pendingManageClone = null
+                        scope.launch {
+                            val result = withContext(Dispatchers.IO) { engine.clearCloneData(target.id) }
+                            clones = withContext(Dispatchers.IO) { engine.loadClones() }
+                            Toast.makeText(context, result.message, Toast.LENGTH_SHORT).show()
+                        }
                     }) {
                         Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Clear")
                     }
                     TextButton(onClick = {
-                        clones = engine.removeClone(clone.id)
+                        val target = clone
                         pendingManageClone = null
+                        scope.launch {
+                            val result = withContext(Dispatchers.IO) { engine.removeClone(target.id) }
+                            clones = withContext(Dispatchers.IO) { engine.loadClones() }
+                            Toast.makeText(context, result.message, Toast.LENGTH_SHORT).show()
+                        }
                     }) {
                         Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
@@ -243,7 +271,8 @@ private fun CloneSpaceScreen(
 @Composable
 private fun LauncherGridTab(
     clones: List<CloneRecord>,
-    engine: VirtualContainerEngine,
+    engine: BlackBoxEngine,
+    busyPackage: String?,
     onAddClick: () -> Unit,
     onLaunch: (CloneRecord) -> Unit,
     onManage: (CloneRecord) -> Unit
@@ -262,7 +291,7 @@ private fun LauncherGridTab(
             Column(modifier = Modifier.weight(1f)) {
                 Text("Clone Space", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                 Text(
-                    "Isolated multi-instance launcher (${clones.size} clone${if (clones.size == 1) "" else "s"})",
+                    "BlackBox virtual engine · ${clones.size} clone${if (clones.size == 1) "" else "s"}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -283,7 +312,7 @@ private fun LauncherGridTab(
                 ) {
                     Text("No cloned apps yet", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "Tap Clone to add an installed app into its own isolated sandbox slot.",
+                        "Tap Clone to install an app into an isolated BlackBox virtual user space.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -301,6 +330,7 @@ private fun LauncherGridTab(
             ) {
                 items(clones, key = { it.id }) { clone ->
                     val storage = remember(clone) { formatBytes(engine.getCloneStorageBytes(clone)) }
+                    val isBusy = busyPackage == clone.sourcePackage
                     Card(shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
                         Column(
                             modifier = Modifier.padding(14.dp),
@@ -341,22 +371,24 @@ private fun LauncherGridTab(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                "Slot #${clone.slotIndex} · $storage",
+                                "User #${clone.userId} · ${if (clone.installedInEngine) storage else "Not installed"}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Button(
                                     onClick = { onLaunch(clone) },
+                                    enabled = !isBusy,
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(15.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("Open", maxLines = 1)
+                                    Text(if (isBusy) "..." else "Open", maxLines = 1)
                                 }
                                 OutlinedButton(
                                     onClick = { onManage(clone) },
+                                    enabled = !isBusy,
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                                 ) {
                                     Text("Edit", maxLines = 1)
@@ -374,6 +406,7 @@ private fun LauncherGridTab(
 private fun AddAppsTab(
     hostApps: List<HostAppInfo>,
     searchQuery: String,
+    busyPackage: String?,
     onSearchChange: (String) -> Unit,
     onClone: (HostAppInfo) -> Unit
 ) {
@@ -405,6 +438,7 @@ private fun AddAppsTab(
         }
 
         items(filtered, key = { it.packageName }) { app ->
+            val isBusy = busyPackage == app.packageName
             Card(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
@@ -430,8 +464,11 @@ private fun AddAppsTab(
                             )
                         }
                     }
-                    FilledTonalButton(onClick = { onClone(app) }) {
-                        Text("Clone")
+                    FilledTonalButton(
+                        onClick = { onClone(app) },
+                        enabled = busyPackage == null
+                    ) {
+                        Text(if (isBusy) "Cloning..." else "Clone")
                     }
                 }
             }
@@ -442,6 +479,7 @@ private fun AddAppsTab(
 @Composable
 private fun AboutContainerTab(
     hasWorkProfile: Boolean,
+    virtualAppCount: Int,
     onOpenDevSettings: () -> Unit
 ) {
     LazyColumn(
@@ -450,7 +488,7 @@ private fun AboutContainerTab(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Text("Container Engine & Compatibility", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Text("BlackBox Engine & Compatibility", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         }
 
         item {
@@ -466,7 +504,7 @@ private fun AboutContainerTab(
                         color = MaterialTheme.colorScheme.onErrorContainer
                     )
                     Text(
-                        "In-app virtual containers do not preserve the original APK signature or Android Keystore attestation environment. Strict anti-cheat apps (such as Roblox, Genshin Impact, and COD Mobile) often block or terminate virtualized sessions. Use Android Work Profile if an app rejects the container.",
+                        "Virtual containers like BlackBox do not preserve the original APK signature or Android Keystore attestation environment. Strict anti-cheat apps (such as Roblox, Genshin Impact, and COD Mobile) often block or terminate virtualized sessions. Use Android Work Profile if an app rejects the container.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onErrorContainer
                     )
@@ -477,22 +515,15 @@ private fun AboutContainerTab(
         item {
             Card(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("What This Build Includes", fontWeight = FontWeight.SemiBold)
+                    Text("Engine Status · Android 11 (API 30) Target", fontWeight = FontWeight.SemiBold)
                     Text(
-                        "Real per-clone sandbox storage under filesDir/virtual_spaces/<pkg>/slot_<n>/, isolated :virtual_slot_0 / :virtual_slot_1 Android processes, launcher grid, data clearing, clone removal, and anti-cheat detection.",
+                        "Runtime: BlackBoxCore (top.niunaijun.blackbox) · User 0 packages: $virtualAppCount · ABIs: arm64-v8a, armeabi-v7a.",
                         style = MaterialTheme.typography.bodySmall
                     )
-                }
-            }
-        }
-
-        item {
-            Card(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Required Native Core for Full APK Virtualization", fontWeight = FontWeight.SemiBold)
                     Text(
-                        "To execute full unmodified APKs inside Clone Space without Work Profile, integrate an NDK/JNI virtualization engine (Binder/AMS/PMS proxies + POSIX I/O redirection) such as BlackBox, ByteHook/Dobby, and AndroidHiddenApiBypass. See README.md for the dependency checklist.",
-                        style = MaterialTheme.typography.bodySmall
+                        "Place Bcore-release.aar inside app/libs/ before compiling with Gradle or GitHub Actions (see README.md for exact repository links).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }

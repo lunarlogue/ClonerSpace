@@ -2,20 +2,43 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- Android 11 (API 30) package visibility so installed apps can be listed and cloned -->
     <uses-permission
         android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
+
+    <!-- Core networking & lifecycle permissions required by virtualized apps -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <!-- Storage permissions scoped cleanly for Android 11 (API 30) -->
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29"
+        tools:ignore="ScopedStorage" />
 
     <application
+        android:name=".CloneSpaceApplication"
         android:allowBackup="false"
+        android:extractNativeLibs="true"
         android:icon="@drawable/ic_launcher"
-        android:roundIcon="@drawable/ic_launcher"
         android:label="@string/app_name"
+        android:requestLegacyExternalStorage="true"
+        android:roundIcon="@drawable/ic_launcher"
         android:supportsRtl="true"
-        android:theme="@style/Theme.CloneSpace">
+        android:theme="@style/Theme.CloneSpace"
+        tools:node="merge"
+        tools:replace="android:allowBackup,android:label">
 
         <activity
             android:name=".MainActivity"
@@ -27,19 +50,77 @@
             </intent-filter>
         </activity>
 
-        <!-- Isolated container host task slot (single separate task affinity for side-by-side UX) -->
-        <activity
-            android:name=".container.VirtualSlotActivity"
+        <!--
+          BlackBox core system service process (:black) and IPC provider.
+          Bcore-release.aar also declares P0..P99 stubs; tools:node="merge" keeps all of them.
+        -->
+        <provider
+            android:name="top.niunaijun.blackbox.core.system.SystemCallProvider"
+            android:authorities="${applicationId}.blackbox.SystemCallProvider"
             android:exported="false"
-            android:launchMode="standard"
-            android:process=":virtual_slot_0"
-            android:taskAffinity="app.clonespace.container.slot0" />
+            android:process=":black"
+            tools:node="merge" />
 
-        <activity
-            android:name=".container.VirtualSlot1Activity"
+        <service
+            android:name="top.niunaijun.blackbox.core.system.DaemonService"
+            android:enabled="true"
             android:exported="false"
-            android:launchMode="standard"
-            android:process=":virtual_slot_1"
-            android:taskAffinity="app.clonespace.container.slot1" />
+            android:process=":black"
+            tools:node="merge" />
+
+        <!-- Primary BlackBox proxy activity & service slots (P0..P3 explicit; remaining merged from Bcore) -->
+        <activity
+            android:name="top.niunaijun.blackbox.proxy.ProxyActivity$P0"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale"
+            android:exported="false"
+            android:process=":p0"
+            tools:node="merge"
+            tools:replace="android:exported" />
+        <activity
+            android:name="top.niunaijun.blackbox.proxy.ProxyActivity$P1"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale"
+            android:exported="false"
+            android:process=":p1"
+            tools:node="merge"
+            tools:replace="android:exported" />
+        <activity
+            android:name="top.niunaijun.blackbox.proxy.ProxyActivity$P2"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale"
+            android:exported="false"
+            android:process=":p2"
+            tools:node="merge"
+            tools:replace="android:exported" />
+        <activity
+            android:name="top.niunaijun.blackbox.proxy.ProxyActivity$P3"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale"
+            android:exported="false"
+            android:process=":p3"
+            tools:node="merge"
+            tools:replace="android:exported" />
+
+        <service
+            android:name="top.niunaijun.blackbox.proxy.ProxyService$P0"
+            android:exported="false"
+            android:process=":p0"
+            tools:node="merge"
+            tools:replace="android:exported" />
+        <service
+            android:name="top.niunaijun.blackbox.proxy.ProxyService$P1"
+            android:exported="false"
+            android:process=":p1"
+            tools:node="merge"
+            tools:replace="android:exported" />
+        <service
+            android:name="top.niunaijun.blackbox.proxy.ProxyService$P2"
+            android:exported="false"
+            android:process=":p2"
+            tools:node="merge"
+            tools:replace="android:exported" />
+        <service
+            android:name="top.niunaijun.blackbox.proxy.ProxyService$P3"
+            android:exported="false"
+            android:process=":p3"
+            tools:node="merge"
+            tools:replace="android:exported" />
     </application>
 </manifest>
